@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snake</title>
+<style>
+  :root { --night: #173f35; --cream: #fff8e7; --sun: #ffd45c; }
+  body { margin: 0; min-height: 100vh; display: grid; place-content: center; justify-items: center; gap: 14px; background: var(--night); color: var(--cream); font-family: ui-rounded, "Nunito", "Trebuchet MS", system-ui, sans-serif; }
+  #score { font-size: 28px; font-weight: 800; white-space: pre; }
+  canvas { width: min(400px, 92vw, 75vh); aspect-ratio: 1; border: 10px solid #7a4a2a; border-radius: 14px; }
+  p { margin: 0; padding: 0 12px; font-size: 15px; text-align: center; }
+</style>
+</head>
+<body>
+<div id="score">Score: 0</div>
+<canvas id="board" width="400" height="400"></canvas>
+<p>Arrow keys move. Space pauses. M turns sound <span id="sound">off</span>. Click the game if keys do nothing.</p>
+
+<script id="logic">
+// Game rules only: nothing here touches the page.
+const SIZE = 20;
+const MOVES = { up: {x:0,y:-1}, down: {x:0,y:1}, left: {x:-1,y:0}, right: {x:1,y:0} };
+const OPPOSITE = { up: 'down', down: 'up', left: 'right', right: 'left' };
+
+// Pick a random empty square, or null if the board is full.
+function placeFood(snake, random) {
+  const used = new Set(snake.map(p => p.x + ',' + p.y));
+  const free = [];
+  for (let x = 0; x < SIZE; x++)
+    for (let y = 0; y < SIZE; y++)
+      if (!used.has(x + ',' + y)) free.push({ x, y });
+  return free.length ? free[Math.floor(random() * free.length)] : null;
+}
+
+function createState(random = Math.random) {
+  const snake = [{x:10,y:10}, {x:9,y:10}, {x:8,y:10}];
+  return { snake, dir: 'right', queue: [], food: placeFood(snake, random), score: 0, over: false };
+}
+
+// Remember up to two turns. Each is checked against the one before it,
+// so quick presses all count but the snake can never reverse.
+function turn(state, dir) {
+  const last = state.queue.length ? state.queue[state.queue.length - 1] : state.dir;
+  if (state.queue.length >= 2 || dir === last || dir === OPPOSITE[last]) return state;
+  return { ...state, queue: [...state.queue, dir] };
+}
+
+// Milliseconds between steps: 4 ms faster per apple, never under 70.
+function stepDelay(score) {
+  return Math.max(70, 150 - score * 4);
+}
+
+function step(state, random = Math.random) {
+  if (state.over) return state;
+  const [dir = state.dir, ...queue] = state.queue;
+  const head = { x: state.snake[0].x + MOVES[dir].x, y: state.snake[0].y + MOVES[dir].y };
+  const eating = !!state.food && head.x === state.food.x && head.y === state.food.y;
+  // The tail moves away this step, unless the snake is growing.
+  const body = eating ? state.snake : state.snake.slice(0, -1);
+  const hitWall = head.x < 0 || head.y < 0 || head.x >= SIZE || head.y >= SIZE;
+  if (hitWall || body.some(p => p.x === head.x && p.y === head.y)) return { ...state, dir, queue, over: true };
+
+  const snake = [head, ...body];
+  if (!eating) return { ...state, snake, dir, queue };
+  const food = placeFood(snake, random);
+  return { ...state, snake, dir, queue, food, score: state.score + 1, over: food === null };
+}
+</script>
+
+<script>
+// Drawing, sound and keyboard controls.
+const CELL = 20;
+const canvas = document.getElementById('board');
+const ctx = canvas.getContext('2d');
+const scoreText = document.getElementById('score');
+const soundText = document.getElementById('sound');
+const KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+canvas.width = canvas.height = 800; // twice the size, for sharp edges
+ctx.scale(2, 2);
+
+let state = createState();
+let previous = state.snake; // where the snake was one step ago
+let started = false;
+let muted = false;
+let audio = null;
+let lastStep = 0;
+let steps = 0;
+let paused = false;
+let pausedAt = 0;
+let meals = []; // the step at which each apple still being swallowed was eaten
+let best = 0;
+try { best = Number(localStorage.getItem('snake-best')) || 0; } catch {}
+
+function saveBest() {
+  if (state.score <= best) return;
+  best = state.score;
+  try { localStorage.setItem('snake-best', best); } catch {}
+}
+
+// Sounds are made in code, so there are no audio files to load.
+function fade(node, volume, seconds) {
+  const gain = audio.createGain();
+  gain.gain.setValueAtTime(volume, audio.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + seconds);
+  node.connect(gain).connect(audio.destination);
+}
+function beep(from, to, seconds, type) {
+  if (muted || !audio) return;
+  const osc = audio.createOscillator();
+  osc.type = type;
+  osc.frequency.setValueAtTime(from, audio.currentTime);
+  osc.frequency.exponentialRampToValueAtTime(to, audio.currentTime + seconds);
+  fade(osc, 0.12, seconds);
+  osc.start();
+  osc.stop(audio.currentTime + seconds);
+}
+// A short, soft rustle of filtered noise, like scales on grass.
+let noise = null;
+function rustle() {
+  if (muted || !audio) return;
+  if (!noise) {
+    noise = audio.createBuffer(1, audio.sampleRate * 0.12, audio.sampleRate);
+    const data = noise.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * Math.sin(Math.PI * i / data.length);
+  }
+  const source = audio.createBufferSource();
+  source.buffer = noise;
+  const filter = audio.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.value = steps % 2 ? 2600 : 3400;
+  source.connect(filter);
+  fade(filter, 0.07, 0.12);
+  source.start();
+}
+const sounds = {
+  start: () => beep(330, 660, 0.18, 'triangle'),
+  eat: () => beep(520, 1040, 0.09, 'square'),
+  crash: () => beep(220, 55, 0.4, 'sawtooth')
+};
+
+function dot(x, y, r, colour) {
+  ctx.fillStyle = colour;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+}
+const centre = p => ({ x: p.x * CELL + CELL / 2, y: p.y * CELL + CELL / 2 });
+const between = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+
+// The lawn never changes, so draw it once and reuse it.
+const lawn = document.createElement('canvas');
+lawn.width = lawn.height = 400;
+const grass = lawn.getContext('2d');
+for (let x = 0; x < SIZE; x++)
+  for (let y = 0; y < SIZE; y++) {
+    grass.fillStyle = (x + y) % 2 ? '#a5cc58' : '#b0d563';
+    grass.fillRect(x * CELL, y * CELL, CELL, CELL);
+  }
+
+function drawApple(p) {
+  const { x, y } = centre(p);
+  dot(x, y + 1, 8, '#e4483a');
+  dot(x - 3, y - 2, 2, '#ffb3a8');
+  ctx.fillStyle = '#6b3f1d';
+  ctx.fillRect(x - 1, y - 10, 2, 5);
+  dot(x + 4, y - 8, 3, '#2f7d3a');
+}
+
+// Points every 2px along the body, head first, part-way between two steps.
+function spine(t) {
+  const snake = state.snake;
+  const last = snake.length - 1;
+  const path = [between(snake[1], snake[0], t), ...snake.slice(1), between(previous[previous.length - 1], snake[last], t)].map(centre);
+  const points = [path[0]];
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1], b = path[i];
+    const n = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 2);
+    for (let k = 1; k <= n; k++) points.push(between(a, b, k / n));
+  }
+  // Average neighbouring points to round off the corners.
+  return points.map((p, i) => {
+    const r = Math.min(5, i, points.length - 1 - i);
+    let x = 0, y = 0;
+    for (let k = i - r; k <= i + r; k++) { x += points[k].x; y += points[k].y; }
+    return { x: x / (2 * r + 1), y: y / (2 * r + 1) };
+  });
+}
+
+// A lump that travels from the neck to the tail after each apple.
+function swell(along, t) {
+  let extra = 0;
+  for (const meal of meals) {
+    const at = 6 + (steps + t - meal) * 12;
+    extra = Math.max(extra, 0.45 * (1 - Math.abs(along - at) / 14));
+  }
+  return extra;
+}
+
+function drawSnake(t, now) {
+  const points = spine(t);
+  const travelled = (steps + t) * CELL;
+  const body = points.map((p, i) => {
+    const before = points[Math.max(i - 1, 0)], after = points[Math.min(i + 1, points.length - 1)];
+    const dx = before.x - after.x, dy = before.y - after.y, len = Math.hypot(dx, dy) || 1;
+    const along = i * 2;
+    // A side-to-side wave that stays put on the ground, so the body slithers through it.
+    const wave = Math.sin((travelled - along) / 9) * 2.5 * Math.min(1, along / 30);
+    const part = i / (points.length - 1);
+    return { x: p.x - dy / len * wave, y: p.y + dx / len * wave, angle: Math.atan2(dy, dx),
+             r: 8.5 * (part < 0.55 ? 1 : 1 - (part - 0.55) / 0.45 * 0.8) * (1 + swell(along, t)), along };
+  });
+  const tail = body.slice().reverse();
+  for (const p of tail) dot(p.x + 3, p.y + 4, p.r, 'rgba(30,60,20,0.18)'); // shadow
+  for (const p of tail) dot(p.x, p.y, p.r + 1, '#3d3a17');
+  for (const p of tail) dot(p.x, p.y, p.r, '#7d8c2e');
+  for (const p of tail) dot(p.x, p.y, p.r * 0.45, '#97a53c');
+  // Diamond markings down the back.
+  for (const p of body) {
+    if (p.along < 16 || p.along % 14 !== 0) continue;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.angle);
+    ctx.fillStyle = '#4a3b12';
+    ctx.beginPath();
+    ctx.moveTo(6, 0); ctx.lineTo(0, p.r * 0.75); ctx.lineTo(-6, 0); ctx.lineTo(0, -p.r * 0.75);
+    ctx.fill();
+    dot(0, 0, p.r * 0.2, '#d9b64a');
+    ctx.restore();
+  }
+  drawHead(body[0], now);
+}
+
+function drawHead(head, now) {
+  const d = MOVES[state.dir];
+  ctx.save();
+  ctx.translate(head.x, head.y);
+  ctx.rotate(Math.atan2(d.y, d.x));
+  if (now % 1400 < 250 && !state.over && !paused) { // forked tongue flick
+    ctx.strokeStyle = '#c4283c';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(10, 0); ctx.lineTo(17, 0); ctx.lineTo(21, -3); ctx.moveTo(17, 0); ctx.lineTo(21, 3);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#85952f';
+  ctx.strokeStyle = '#3d3a17';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(13, 0);
+  ctx.bezierCurveTo(12, -7, 2, -11, -7, -8);
+  ctx.lineTo(-7, 8);
+  ctx.bezierCurveTo(2, 11, 12, 7, 13, 0);
+  ctx.fill(); ctx.stroke();
+  for (const side of [-1, 1]) {
+    dot(2, side * 5.5, 2.8, '#f2c230');
+    ctx.fillStyle = '#111';
+    ctx.fillRect(0.5, side * 5.5 - 0.7, 3, 1.4); // slit pupil
+    dot(10, side * 2, 0.8, '#3d3a17'); // nostril
+  }
+  ctx.restore();
+}
+
+function words(text, y, size, colour) {
+  ctx.font = '800 ' + size + 'px ui-rounded, "Nunito", "Trebuchet MS", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = colour;
+  ctx.fillText(text, 200, y);
+}
+
+function panel() {
+  ctx.fillStyle = 'rgba(23, 63, 53, 0.93)';
+  ctx.beginPath();
+  ctx.roundRect(50, 100, 300, 200, 18);
+  ctx.fill();
+}
+
+function draw(t, now) {
+  ctx.drawImage(lawn, 0, 0);
+  if (state.food) drawApple(state.food);
+  drawSnake(t, now);
+  scoreText.textContent = 'Score: ' + state.score + '   Best: ' + best;
+  if (!started) {
+    panel();
+    words('Snake', 175, 64, '#ffd45c');
+    words('Eat apples. Avoid walls and your tail.', 220, 15, '#fff8e7');
+    words('Press Enter to start', 265, 20, '#fff8e7');
+  } else if (state.over) {
+    panel();
+    words('Game over', 165, 40, '#ffd45c');
+    words('Score: ' + state.score, 212, 22, '#fff8e7');
+    words('Press Enter to play again', 260, 18, '#fff8e7');
+  } else if (paused) {
+    panel();
+    words('Paused', 195, 40, '#ffd45c');
+    words('Press Space to continue', 250, 18, '#fff8e7');
+  }
+}
+
+function move() {
+  const before = state;
+  state = step(state);
+  if (state.over && state.snake === before.snake) { // crashed, so nothing moved
+    previous = state.snake;
+    sounds.crash();
+    return;
+  }
+  previous = before.snake;
+  steps++;
+  meals = meals.filter(meal => (steps - meal) * 12 < state.snake.length * CELL);
+  if (state.score > before.score) { meals.push(steps); saveBest(); sounds.eat(); } else rustle();
+}
+
+// Runs once per screen refresh; the rules still move one square per step.
+function frame(now) {
+  let t = 1;
+  if (paused) {
+    t = Math.min(1, (pausedAt - lastStep) / stepDelay(state.score));
+  } else if (started && !state.over) {
+    if (now - lastStep > 1000) lastStep = now - stepDelay(state.score); // tab was hidden
+    while (!state.over && now - lastStep >= stepDelay(state.score)) {
+      lastStep += stepDelay(state.score);
+      move();
+    }
+    if (!state.over) t = Math.max(0, Math.min(1, (now - lastStep) / stepDelay(state.score)));
+  }
+  draw(t, now);
+  requestAnimationFrame(frame);
+}
+
+function start() {
+  if (!audio && window.AudioContext) audio = new AudioContext();
+  if (audio) audio.resume();
+  if (started) state = createState();
+  previous = state.snake;
+  meals = [];
+  paused = false;
+  started = true;
+  lastStep = performance.now();
+  sounds.start();
+}
+
+function togglePause() {
+  if (!started || state.over) return;
+  const now = performance.now();
+  if (paused) lastStep += now - pausedAt; else pausedAt = now;
+  paused = !paused;
+}
+
+document.addEventListener('keydown', e => {
+  if (KEYS[e.key]) {
+    e.preventDefault(); // stop the page scrolling
+    if (started && !paused) state = turn(state, KEYS[e.key]);
+  } else if (e.key === ' ') {
+    e.preventDefault();
+    if (!e.repeat) togglePause();
+  } else if (e.key === 'Enter' && (!started || state.over)) {
+    start();
+  } else if (e.key.toLowerCase() === 'm') {
+    muted = !muted;
+    soundText.textContent = muted ? 'on' : 'off';
+  }
+});
+
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
