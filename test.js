@@ -6,7 +6,7 @@ const vm = require('vm');
 const html = fs.readFileSync('index.html', 'utf8');
 const code = html.match(/<script id="logic">([\s\S]*?)<\/script>/)[1];
 const g = {};
-vm.runInNewContext(code + ';Object.assign(out,{createState,turn,step,placeFood,stepDelay})', { out: g });
+vm.runInNewContext(code + ';Object.assign(out,{createState,turn,step,placeFood,stepDelay,swipeDirection})', { out: g });
 const head = s => [s.snake[0].x, s.snake[0].y].join();
 
 test('moves one square', () => assert.strictEqual(head(g.step(g.createState())), '11,10'));
@@ -47,4 +47,13 @@ test('full board gives no food', () => {
   const snake = [];
   for (let x = 0; x < 20; x++) for (let y = 0; y < 20; y++) snake.push({ x, y });
   assert.strictEqual(g.placeFood(snake, Math.random), null);
+});
+test('a swipe follows its longer direction', () => {
+  assert.strictEqual(g.swipeDirection(40, 10), 'right');
+  assert.strictEqual(g.swipeDirection(-40, 10), 'left');
+  assert.strictEqual(g.swipeDirection(5, -30), 'up');
+  assert.strictEqual(g.swipeDirection(5, 30), 'down');
+});
+test('a tiny movement is a tap, not a swipe', () => {
+  assert.strictEqual(g.swipeDirection(8, -6), null);
 });

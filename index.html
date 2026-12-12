@@ -6,16 +6,18 @@
 <title>Snake</title>
 <style>
   :root { --night: #173f35; --cream: #fff8e7; --sun: #ffd45c; }
-  body { margin: 0; min-height: 100vh; display: grid; place-content: center; justify-items: center; gap: 14px; background: var(--night); color: var(--cream); font-family: ui-rounded, "Nunito", "Trebuchet MS", system-ui, sans-serif; }
+  body { margin: 0; min-height: 100vh; display: grid; place-content: center; justify-items: center; gap: 14px; background: var(--night); color: var(--cream); touch-action: none; user-select: none; -webkit-user-select: none; font-family: ui-rounded, "Nunito", "Trebuchet MS", system-ui, sans-serif; }
   #score { font-size: 28px; font-weight: 800; white-space: pre; }
   canvas { width: min(400px, 92vw, 75vh); aspect-ratio: 1; border: 10px solid #7a4a2a; border-radius: 14px; }
+  button { font: inherit; font-weight: 800; padding: 10px 22px; border: 0; border-radius: 999px; background: var(--sun); color: var(--night); }
   p { margin: 0; padding: 0 12px; font-size: 15px; text-align: center; }
 </style>
 </head>
 <body>
 <div id="score">Score: 0</div>
 <canvas id="board" width="400" height="400"></canvas>
-<p>Arrow keys move. Space pauses. M turns sound <span id="sound">off</span>. Click the game if keys do nothing.</p>
+<button id="sound" type="button">Sound: on</button>
+<p>Phone: swipe to move, tap to pause.<br>Computer: arrow keys, Space to pause, M for sound.</p>
 
 <script id="logic">
 // Game rules only: nothing here touches the page.
@@ -46,6 +48,13 @@ function turn(state, dir) {
   return { ...state, queue: [...state.queue, dir] };
 }
 
+// Which way a finger moved, or null if it barely moved (a tap).
+function swipeDirection(dx, dy) {
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) return null;
+  if (Math.abs(dx) > Math.abs(dy)) return dx > 0 ? 'right' : 'left';
+  return dy > 0 ? 'down' : 'up';
+}
+
 // Milliseconds between steps: 4 ms faster per apple, never under 70.
 function stepDelay(score) {
   return Math.max(70, 150 - score * 4);
@@ -74,7 +83,7 @@ const CELL = 20;
 const canvas = document.getElementById('board');
 const ctx = canvas.getContext('2d');
 const scoreText = document.getElementById('score');
-const soundText = document.getElementById('sound');
+const soundButton = document.getElementById('sound');
 const KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
 canvas.width = canvas.height = 800; // twice the size, for sharp edges
 ctx.scale(2, 2);
@@ -284,16 +293,16 @@ function draw(t, now) {
     panel();
     words('Snake', 175, 64, '#ffd45c');
     words('Eat apples. Avoid walls and your tail.', 220, 15, '#fff8e7');
-    words('Press Enter to start', 265, 20, '#fff8e7');
+    words('Tap or press Enter to start', 265, 20, '#fff8e7');
   } else if (state.over) {
     panel();
     words('Game over', 165, 40, '#ffd45c');
     words('Score: ' + state.score, 212, 22, '#fff8e7');
-    words('Press Enter to play again', 260, 18, '#fff8e7');
+    words('Tap or press Enter to play again', 260, 18, '#fff8e7');
   } else if (paused) {
     panel();
     words('Paused', 195, 40, '#ffd45c');
-    words('Press Space to continue', 250, 18, '#fff8e7');
+    words('Tap or press Space to continue', 250, 18, '#fff8e7');
   }
 }
 
@@ -347,6 +356,34 @@ function togglePause() {
   paused = !paused;
 }
 
+function toggleSound() {
+  muted = !muted;
+  soundButton.textContent = muted ? 'Sound: off' : 'Sound: on';
+}
+soundButton.addEventListener('click', () => { toggleSound(); soundButton.blur(); });
+
+// Touch controls: swipe anywhere to turn, tap to start or pause.
+let touch = null;
+document.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'mouse' || !e.isPrimary) return;
+  touch = { x: e.clientX, y: e.clientY, swiped: false, onButton: e.target === soundButton };
+});
+document.addEventListener('pointermove', e => {
+  if (!touch || !e.isPrimary) return;
+  const dir = swipeDirection(e.clientX - touch.x, e.clientY - touch.y);
+  if (!dir) return;
+  if (started && !paused) state = turn(state, dir);
+  touch = { ...touch, x: e.clientX, y: e.clientY, swiped: true }; // one long drag can turn twice
+});
+document.addEventListener('pointerup', e => {
+  if (!touch || !e.isPrimary) return;
+  if (!touch.swiped && !touch.onButton) { // the button handles its own taps
+    if (!started || state.over) start(); else togglePause();
+  }
+  touch = null;
+});
+document.addEventListener('pointercancel', () => { touch = null; });
+
 document.addEventListener('keydown', e => {
   if (KEYS[e.key]) {
     e.preventDefault(); // stop the page scrolling
@@ -357,8 +394,7 @@ document.addEventListener('keydown', e => {
   } else if (e.key === 'Enter' && (!started || state.over)) {
     start();
   } else if (e.key.toLowerCase() === 'm') {
-    muted = !muted;
-    soundText.textContent = muted ? 'on' : 'off';
+    toggleSound();
   }
 });
 

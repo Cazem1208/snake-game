@@ -3,12 +3,14 @@
 A browser Snake game in one HTML file.
 
 ## Play
-Open `index.html` in a browser, on a computer with a keyboard.
+Open `index.html` in a browser.
 
-- Enter: start or play again
-- Arrow keys: move
-- Space: pause
-- M: sound off or on
+| Action | Computer | Phone |
+|---|---|---|
+| Start or play again | Enter | Tap |
+| Move | Arrow keys | Swipe |
+| Pause | Space | Tap |
+| Sound off or on | M | Sound button |
 
 ## Test
 With Node.js installed: `node --test test.js`
